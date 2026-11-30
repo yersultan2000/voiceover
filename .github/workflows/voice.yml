@@ -1,0 +1,92 @@
+name: voice
+
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Текст для озвучки"
+        required: true
+        type: string
+      voice:
+        description: "Голос"
+        type: choice
+        default: ru-RU-SvetlanaNeural
+        options:
+          - ru-RU-SvetlanaNeural
+          - ru-RU-DmitryNeural
+          - en-US-AndrewMultilingualNeural
+          - en-US-AvaMultilingualNeural
+          - en-US-BrianMultilingualNeural
+          - en-US-EmmaMultilingualNeural
+          - kk-KZ-AigulNeural
+          - kk-KZ-DauletNeural
+      rate:
+        description: "Скорость: +10% быстрее, -10% медленнее"
+        type: string
+        default: "+0%"
+      pitch:
+        description: "Высота: +5Hz / -5Hz"
+        type: string
+        default: "+0Hz"
+      video_url:
+        description: "(необязательно) прямая ссылка на видео — наложу озвучку"
+        type: string
+        default: ""
+      id:
+        description: "служебное, можно не трогать"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  tts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install edge-tts
+        run: pip install --quiet "edge-tts>=7"
+
+      - name: Synthesize
+        env:
+          TEXT: ${{ inputs.text }}
+          VOICE: ${{ inputs.voice }}
+          RATE: ${{ inputs.rate }}
+          PITCH: ${{ inputs.pitch }}
+        run: |
+          printf '%s' "$TEXT" > text.txt
+          [[ "$RATE" =~ ^[+-][0-9]{1,3}%$ ]] || RATE="+0%"
+          [[ "$PITCH" =~ ^[+-][0-9]{1,3}Hz$ ]] || PITCH="+0Hz"
+          edge-tts -f text.txt --voice "$VOICE" --rate="$RATE" --pitch="$PITCH" \
+            --write-media voice.mp3 --write-subtitles voice.srt
+          ls -la voice.*
+
+      - name: Put voice on video
+        if: ${{ inputs.video_url != '' }}
+        env:
+          URL: ${{ inputs.video_url }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          curl -fsSL "$URL" -o input_video
+          # видео остаётся как есть, звук заменяется озвучкой; длина = короче из двух
+          ffmpeg -y -loglevel error -i input_video -i voice.mp3 \
+            -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest video.mp4
+
+      - name: Publish as release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ inputs.id }}
+          VOICE: ${{ inputs.voice }}
+        run: |
+          ID=$(printf '%s' "$ID" | tr -cd 'a-zA-Z0-9-')
+          TAG="tts-${ID:-$GITHUB_RUN_ID}"
+          FILES="voice.mp3 voice.srt"
+          [ -f video.mp4 ] && FILES="$FILES video.mp4"
+          TITLE="$(head -c 300 text.txt | tr '\n' ' ' | cut -c1-60)"
+          gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" \
+            --title "${TITLE:-voice}" --notes "Голос: $VOICE"
